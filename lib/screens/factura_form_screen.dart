@@ -6,6 +6,8 @@ import '../db/database_helper.dart';
 import '../models/factura.dart';
 import '../services/cola_procesamiento.dart';
 import '../utils/formatters.dart';
+import '../utils/imagen_utils.dart';
+import '../widgets/aviso_duplicado.dart';
 import '../widgets/imagen_zoom_dialog.dart';
 
 class FacturaFormScreen extends StatefulWidget {
@@ -44,6 +46,9 @@ class _FacturaFormScreenState extends State<FacturaFormScreen> {
   late String _categoria;
   List<String> _categorias = List.of(Factura.categoriasDefecto);
   bool _guardando = false;
+  Factura? _duplicada; // otra factura con el mismo RUC y número
+  bool _rotando = false;
+  int _versionImagen = 0; // para forzar que se redibuje la foto rotada
 
   @override
   void initState() {
@@ -66,6 +71,69 @@ class _FacturaFormScreenState extends State<FacturaFormScreen> {
     _categoria = f.categoria;
     _ajustarCategoria();
     _cargarCategorias();
+    _buscarDuplicado();
+  }
+
+  Future<void> _rotar() async {
+    setState(() => _rotando = true);
+    bool ok = false;
+    try {
+      ok = await rotarImagen(widget.facturaInicial.imagenPath);
+    } catch (_) {}
+    if (!mounted) return;
+    setState(() {
+      _rotando = false;
+      if (ok) _versionImagen++;
+    });
+    final messenger = ScaffoldMessenger.of(context)..hideCurrentSnackBar();
+    if (!ok) {
+      messenger.showSnackBar(
+        const SnackBar(content: Text('No se pudo rotar esta imagen.')),
+      );
+      return;
+    }
+    if (widget.facturaInicial.id != null) {
+      messenger.showSnackBar(
+        SnackBar(
+          content: const Text('Foto rotada. Si Gemini la había leído mal, podés volver a leerla.'),
+          action: SnackBarAction(label: 'Volver a leer', onPressed: _releer),
+        ),
+      );
+    }
+  }
+
+  Future<void> _buscarDuplicado() async {
+    final dup = await DatabaseHelper.instance.buscarDuplicado(
+      widget.facturaInicial,
+      soloConfirmadas: widget.facturaInicial.estado == EstadoFactura.revisada,
+    );
+    if (mounted) setState(() => _duplicada = dup);
+  }
+
+  bool get _sePuedeDescartar =>
+      widget.esNueva || widget.facturaInicial.estado != EstadoFactura.revisada;
+
+  /// Borra esta factura (la copia repetida) y vuelve al inicio.
+  Future<void> _descartarEsta() async {
+    final f = widget.facturaInicial;
+    if (f.id != null) {
+      await DatabaseHelper.instance.deleteFactura(f.id!, imagenPath: f.imagenPath);
+      ColaProcesamiento.instance.quitar(f.id!);
+    }
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Factura repetida descartada.')),
+    );
+    Navigator.of(context).pop(true);
+  }
+
+  Future<void> _verExistente(Factura existente) async {
+    await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (_) => FacturaFormScreen(facturaInicial: existente, esNueva: false),
+      ),
+    );
+    _buscarDuplicado();
   }
 
   Future<void> _cargarCategorias() async {
@@ -177,6 +245,30 @@ class _FacturaFormScreenState extends State<FacturaFormScreen> {
         errorExtraccion: null,
       );
 
+      // No se puede confirmar una factura que ya está cargada.
+      final dup = await DatabaseHelper.instance.buscarDuplicado(
+        factura,
+        soloConfirmadas: true,
+      );
+      if (dup != null) {
+        if (!mounted) return;
+        setState(() {
+          _guardando = false;
+          _duplicada = dup;
+        });
+        final accion = await mostrarDialogoDuplicado(
+          context,
+          existente: dup,
+          puedeDescartar: _sePuedeDescartar,
+        );
+        if (accion == AccionDuplicado.descartar) {
+          await _descartarEsta();
+        } else if (accion == AccionDuplicado.verExistente) {
+          await _verExistente(dup);
+        }
+        return;
+      }
+
       if (widget.esNueva) {
         await DatabaseHelper.instance.insertFactura(factura);
       } else {
@@ -283,6 +375,14 @@ class _FacturaFormScreenState extends State<FacturaFormScreen> {
         child: ListView(
           padding: const EdgeInsets.all(16),
           children: [
+            if (_duplicada != null) ...[
+              AvisoDuplicado(
+                existente: _duplicada!,
+                onVer: () => _verExistente(_duplicada!),
+                onDescartar: _sePuedeDescartar ? _descartarEsta : null,
+              ),
+              const SizedBox(height: 16),
+            ],
             if (error != null) ...[
               Container(
                 padding: const EdgeInsets.all(12),
@@ -332,7 +432,50 @@ class _FacturaFormScreenState extends State<FacturaFormScreen> {
                   child: Stack(
                     fit: StackFit.expand,
                     children: [
-                      Image.file(imageFile, fit: BoxFit.cover),
+                      Image.file(
+                        imageFile,
+                        key: ValueKey('img-$_versionImagen'),
+                        fit: BoxFit.contain,
+                      ),
+                      Positioned(
+                        left: 8,
+                        bottom: 8,
+                        child: Material(
+                          color: Colors.black87,
+                          borderRadius: BorderRadius.circular(20),
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(20),
+                            onTap: _rotando ? null : _rotar,
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 6,
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  _rotando
+                                      ? const SizedBox(
+                                          width: 16,
+                                          height: 16,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                            color: Colors.white,
+                                          ),
+                                        )
+                                      : const Icon(Icons.rotate_right,
+                                          color: Colors.white, size: 16),
+                                  const SizedBox(width: 4),
+                                  const Text(
+                                    'Rotar',
+                                    style: TextStyle(color: Colors.white, fontSize: 12),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
                       Positioned(
                         right: 8,
                         bottom: 8,
@@ -351,7 +494,7 @@ class _FacturaFormScreenState extends State<FacturaFormScreen> {
                               Icon(Icons.zoom_in, color: Colors.white, size: 16),
                               SizedBox(width: 4),
                               Text(
-                                'Tocar para ampliar',
+                                'Ampliar',
                                 style: TextStyle(
                                   color: Colors.white,
                                   fontSize: 12,
@@ -422,6 +565,7 @@ class _FacturaFormScreenState extends State<FacturaFormScreen> {
                 Expanded(
                   child: DropdownButtonFormField<String>(
                     value: _condicion,
+                    isExpanded: true,
                     decoration: const InputDecoration(
                       labelText: 'Condición',
                       border: OutlineInputBorder(),

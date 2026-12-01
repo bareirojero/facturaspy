@@ -30,6 +30,7 @@ class _HomeScreenState extends State<HomeScreen> {
   late int _selectedMonth;
   List<Factura> _facturas = []; // revisadas del mes elegido
   List<Factura> _pendientes = []; // leyéndose o por revisar (todos los meses)
+  Map<int, Factura> _repetidas = {}; // id pendiente -> factura que ya existía
   bool _cargando = true;
   bool _generandoPdf = false;
 
@@ -53,10 +54,17 @@ class _HomeScreenState extends State<HomeScreen> {
     final db = DatabaseHelper.instance;
     final lista = await db.getFacturasPorMes(_selectedYear, _selectedMonth);
     final pendientes = await db.getPendientes();
+    final repetidas = <int, Factura>{};
+    for (final f in pendientes) {
+      if (f.estaProcesando || f.id == null) continue;
+      final dup = await db.buscarDuplicado(f);
+      if (dup != null) repetidas[f.id!] = dup;
+    }
     if (!mounted) return;
     setState(() {
       _facturas = lista;
       _pendientes = pendientes;
+      _repetidas = repetidas;
       _cargando = false;
     });
   }
@@ -407,6 +415,18 @@ class _HomeScreenState extends State<HomeScreen> {
         width: 22,
         height: 22,
         child: CircularProgressIndicator(strokeWidth: 2.5),
+      );
+    } else if (_repetidas.containsKey(f.id)) {
+      final otra = _repetidas[f.id]!;
+      subtitulo = Text(
+        'Repetida: ya está cargada (${AppFormatters.formatFechaCorta(otra.fecha)}, '
+        '${AppFormatters.formatGuaranies(otra.total)})',
+        style: TextStyle(color: scheme.error),
+      );
+      trailing = FilledButton.tonalIcon(
+        onPressed: () => _borrarConConfirmacion(f),
+        icon: const Icon(Icons.delete_outline, size: 18),
+        label: const Text('Descartar'),
       );
     } else if (f.errorExtraccion != null) {
       subtitulo = Text(

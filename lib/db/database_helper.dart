@@ -341,6 +341,29 @@ class DatabaseHelper {
     return rows.map((m) => Factura.fromMap(m)).toList();
   }
 
+  /// Otra factura con el mismo RUC y número que [f] (sin contar a [f]).
+  /// Con [soloConfirmadas] solo mira las ya confirmadas; si no, también las
+  /// pendientes cargadas antes que [f] (id menor), para marcar solo la copia.
+  Future<Factura?> buscarDuplicado(Factura f, {bool soloConfirmadas = false}) async {
+    final clave = f.claveDuplicado;
+    if (clave == null) return null;
+    final db = await database;
+    final rows = await db.query(
+      'facturas',
+      where: "estado != 'procesando' AND numero_factura != '' AND ruc_emisor != ''"
+          '${f.id != null ? ' AND id != ?' : ''}',
+      whereArgs: [if (f.id != null) f.id],
+      orderBy: 'id ASC',
+    );
+    for (final r in rows) {
+      final otra = Factura.fromMap(r);
+      if (otra.claveDuplicado != clave) continue;
+      if (otra.estado == EstadoFactura.revisada) return otra;
+      if (!soloConfirmadas && f.id != null && otra.id! < f.id!) return otra;
+    }
+    return null;
+  }
+
   /// Facturas confirmadas de todo un año.
   Future<List<Factura>> getFacturasPorAnio(int year) async {
     final db = await database;

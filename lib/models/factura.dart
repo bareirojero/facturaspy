@@ -87,6 +87,36 @@ class Factura {
   bool get estaProcesando => estado == EstadoFactura.procesando;
   bool get estaPorRevisar => estado == EstadoFactura.porRevisar;
 
+  /// Clave para detectar facturas repetidas: RUC del emisor + número,
+  /// sin importar el formato. Null si falta alguno de los dos.
+  String? get claveDuplicado => claveDe(rucEmisor, numeroFactura);
+
+  static String? claveDe(String ruc, String numero) {
+    final r = _sinCerosIzq(ruc.replaceAll(RegExp(r'\D'), ''));
+    final n = normalizarNumero(numero);
+    if (r.isEmpty || n == null) return null;
+    return '$r|$n';
+  }
+
+  /// "001-001-0000123", "1-1-123" y "0010010000123" -> "1-1-123".
+  static String? normalizarNumero(String numero) {
+    final grupos = RegExp(r'\d+').allMatches(numero).map((m) => m.group(0)!).toList();
+    if (grupos.isEmpty) return null;
+    if (grupos.length == 1 && grupos.first.length == 13) {
+      final d = grupos.first;
+      grupos
+        ..clear()
+        ..addAll([d.substring(0, 3), d.substring(3, 6), d.substring(6)]);
+    }
+    final limpio = grupos.map(_sinCerosIzq).join('-');
+    return limpio.replaceAll(RegExp(r'[0-]'), '').isEmpty ? null : limpio;
+  }
+
+  static String _sinCerosIzq(String s) {
+    final t = s.replaceFirst(RegExp(r'^0+'), '');
+    return t.isEmpty && s.isNotEmpty ? '0' : t;
+  }
+
   bool get tieneDiscrepanciaMontos {
     final suma = gravada10 + gravada5 + exenta;
     return (suma - total).abs() > 1;

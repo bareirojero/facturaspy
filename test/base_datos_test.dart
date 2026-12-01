@@ -190,4 +190,52 @@ void main() {
     expect(cats.take(8), Factura.categoriasDefecto);
     expect(cats, contains('Mascotas'), reason: 'conserva categorías ya usadas');
   });
+
+  test('clave de duplicado ignora el formato del número y del RUC', () {
+    String? k(String ruc, String n) => Factura.claveDe(ruc, n);
+    final base = k('80012345-6', '001-001-0000123');
+    expect(base, isNotNull);
+    expect(k('80012345-6', '1-1-123'), base);
+    expect(k('80012345-6', '0010010000123'), base);
+    expect(k('80012345-6', '001 001 0000123'), base);
+    expect(k('800123456', '001-001-0000123'), base, reason: 'RUC sin guion');
+    expect(k('80012345-6', '001-001-0000124'), isNot(base));
+    expect(k('80012345-6', '001-002-0000123'), isNot(base));
+    expect(k('99999999-9', '001-001-0000123'), isNot(base));
+    expect(k('', '001-001-0000123'), isNull);
+    expect(k('80012345-6', ''), isNull);
+    expect(k('80012345-6', '000-000-0000000'), isNull);
+  });
+
+  test('duplicados: confirmadas y pendientes', () async {
+    final orig = fac(fecha: '2026-11-01', razon: 'Stock', ruc: '80012345-6', total: 1000, numero: '001-001-0000123');
+    final idOrig = await db.insertFactura(orig);
+
+    // Una pendiente con el mismo número en otro formato es repetida.
+    final copia = fac(fecha: '2026-11-01', razon: 'Stock', ruc: '80012345-6', total: 1000,
+        numero: '1-1-123', estado: EstadoFactura.porRevisar);
+    final idCopia = await db.insertFactura(copia);
+    final dup = await db.buscarDuplicado(copia.copyWith(id: idCopia));
+    expect(dup?.id, idOrig);
+
+    // Al guardar (solo confirmadas) también se detecta.
+    expect((await db.buscarDuplicado(copia.copyWith(id: idCopia), soloConfirmadas: true))?.id, idOrig);
+
+    // La original no se marca a sí misma ni por la copia pendiente.
+    expect(await db.buscarDuplicado(orig.copyWith(id: idOrig), soloConfirmadas: true), isNull);
+
+    // Otro número del mismo proveedor no es repetida.
+    final otra = fac(fecha: '2026-11-02', razon: 'Stock', ruc: '80012345-6', total: 1000, numero: '001-001-0000124');
+    expect(await db.buscarDuplicado(otra), isNull);
+
+    // Dos pendientes iguales: solo se marca la segunda (la más nueva).
+    final a = fac(fecha: '2026-11-05', razon: 'Farmacia', ruc: '1-1', total: 5, numero: '002-001-0000001', estado: EstadoFactura.porRevisar);
+    final b = a.copyWith();
+    final idA = await db.insertFactura(a);
+    final idB = await db.insertFactura(b);
+    expect(await db.buscarDuplicado(a.copyWith(id: idA)), isNull);
+    expect((await db.buscarDuplicado(b.copyWith(id: idB)))?.id, idA);
+    // Y se puede confirmar la primera, porque la otra no está confirmada.
+    expect(await db.buscarDuplicado(a.copyWith(id: idA), soloConfirmadas: true), isNull);
+  });
 }
